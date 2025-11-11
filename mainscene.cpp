@@ -4,6 +4,7 @@
 #include<QVariantList>
 #include<QPalette>
 #include<QFile>
+#include<QDebug>
 
 
 
@@ -91,6 +92,28 @@ MainScene::MainScene(QWidget *parent)
 
     //config文件
     settings = new QSettings("config.ini",QSettings::IniFormat);
+    // 如果配置中没有 MapInfo 节，写入默认配置（以 QVariantList 格式写入，便于后续 .toList() 读取）
+    settings->beginGroup("MapInfo");
+    bool needInitMap = settings->childKeys().isEmpty();
+    settings->endGroup();
+    if(needInitMap){
+        qDebug() << "config.ini MapInfo missing — writing default MapInfo.";
+        QVariantList defaultRow;
+        for(int k=0;k<9;k++) defaultRow << 0;
+        settings->beginGroup("MapInfo");
+        for(int i=0;i<5;i++){
+            settings->setValue(QString("row%1").arg(i), defaultRow);
+        }
+        QVariantList mowerRow;
+        for(int i=0;i<5;i++) mowerRow << 1;
+        settings->setValue("MowerRow", mowerRow);
+        QVariantList zombieRow;
+        for(int i=0;i<5;i++) zombieRow << i;
+        settings->setValue("zombieRow", zombieRow);
+        settings->setValue("MowerPower", 99999);
+        settings->endGroup();
+        settings->sync();
+    }
     //map信息 //成功实现
     // QVariantList mapRow = {1,200,0,0,0,0,0,0,0};
     // settings->beginGroup("MapInfo");
@@ -171,7 +194,7 @@ void MainScene::GamePre(){
         if(gameBg->x()<0){
             gameBg->setPos(gameBg->x()+10,0);
         }
-        //selectpalnt
+        //selectplant
         if(selectPlant->y()>-400){
             selectPlant->setPos(290,selectPlant->y()-10);
         }
@@ -185,8 +208,8 @@ void MainScene::GamePre(){
         QTimer::singleShot(1200,this,[=](){
             GameStart();
         });
-
     });
+
     connect(this,&MainScene::GameOver,this,[=](){
         start_proxy->show();
         cardDelete_proxy->show();
@@ -196,20 +219,20 @@ void MainScene::GamePre(){
     scene->setItemIndexMethod(QGraphicsScene::NoIndex);
 
 
-        shop = new Shop;
-        //选择卡片逻辑
-        connect(selectPlant,&SelectPlant::cardPress,shop,[=](Card *card){
-            shop ->addCard(card->getPlantPath());
-        });
-        connect(cardDeleteBtn,&QPushButton::clicked,this,[=](){
-            if(shop)shop->clearCards();
-        });
-        connect(this,&MainScene::GameOver,shop,[=](){
-            if(shop)shop->clearCards();
-        });
+    shop = new Shop;
+    //选择卡片逻辑
+    connect(selectPlant,&SelectPlant::cardPress,shop,[=](Card *card){
+        shop ->addCard(card->getPlantPath());
+    });
+    connect(cardDeleteBtn,&QPushButton::clicked,this,[=](){
+        if(shop)shop->clearCards();
+    });
+    connect(this,&MainScene::GameOver,shop,[=](){
+        if(shop)shop->clearCards();
+    });
 
-        shop->setPos(290, 0);
-        scene->addItem(shop);
+    shop->setPos(290, 0);
+    scene->addItem(shop);
 
 
 
@@ -275,6 +298,7 @@ void MainScene::GameStart(){
         int gen = QRandomGenerator::global()->bounded(0,1);//僵尸数量越大，越不用以生成
         if(gen == 0)
         {
+            qDebug()<<"generate zombie";
             this->ZombieGenerate();
         }
     });
@@ -298,8 +322,8 @@ void MainScene::PlantAreaGenerate(){
     for(int i=0;i<5;i++){
         QVariantList MapRow = settings->value(QString("row%1").arg(i)).toList();
         QVariantList MowerRow = settings->value(QString("MowerRow")).toList();
-        //Mower
-        if(MowerRow[i].toInt()){
+        //Mower （增加越界保护，避免 MowerRow 列表短导致 operator[] 越界）
+        if(MowerRow.size() > i && MowerRow[i].toInt()){
             Mower *mower = new Mower();
             mower->setPos(QPointF(150 +105 ,120) + QPointF(-20 ,94*i));
             scene->addItem(mower);
@@ -307,7 +331,12 @@ void MainScene::PlantAreaGenerate(){
         }
         for(int j=0;j<9;j++){
             enum LandType landType = LandType::None;
-            switch (MapRow[j].toInt()) {
+            // MapRow 可能长度不足，先检查再访问，缺省为 Nomal（0）
+            int cellValue = 0;
+            if(j < MapRow.size()){
+                cellValue = MapRow[j].toInt();
+            }
+            switch (cellValue) {
             case 0:{
                 landType = LandType::Nomal;
                 break;
@@ -350,9 +379,16 @@ void MainScene::ZombieGenerate(){
     settings->beginGroup("MapInfo");
     QVariantList zombieRow = settings->value("zombieRow").toList();
     settings->endGroup();
-    //
-    int index = QRandomGenerator::global()->bounded(0,zombieRow.size());//随机1到5行
-    int row = zombieRow[index].toInt();
+    // 若配置未设置或为空，使用默认行（0），并避免对空列表使用 operator[]
+    int index = 0;
+    int row = 0;
+    if(!zombieRow.isEmpty()){
+        index = QRandomGenerator::global()->bounded(0, zombieRow.size());//随机1到5行
+        row = zombieRow[index].toInt();
+    } else {
+        qDebug() << "Warning: zombieRow is empty in config.ini MapInfo; using default row 0.";
+        row = 0;
+    }
     //
     double y = 100 + row*94;
     int offsetX = QRandomGenerator::global()->bounded(0,100);//避免僵尸同时出现，用距离控制时间
@@ -362,19 +398,25 @@ void MainScene::ZombieGenerate(){
     int gen = QRandomGenerator::global()->bounded(0,11);//随机0到4
     Zombie *zombie=nullptr;
     //随机决定僵尸种类
-    if(gen<3)
+    if(gen<3){
         zombie = new NomalZombie(start,end);
+        qDebug()<<"generate nomal zombie";
+    }
     else if(gen<5){
         zombie = new ScreenZombie(start,end);
+        qDebug()<<"generate screen zombie";
     }
     else if(gen<7){
         zombie = new BucketZombie(start,end);
+        qDebug()<<"generate bucket zombie";
     }
     else if(gen<9){
         zombie = new ConeZombie(start,end);
+        qDebug()<<"generate cone zombie";
     }
     else if(gen<11){
         zombie = new FootballZombie(start,end);
+        qDebug()<<"generate football zombie";
     }
     if(zombie)
     {
